@@ -125,6 +125,9 @@ module.exports = grammar({
     // See Ref 3. in the docs
     $._before_unary_op,
 
+    // Inline whitespace before `[` after an expression that is not a call
+    $._before_spaced_access,
+
     // See Ref 4. in the docs
     $._not_in,
 
@@ -226,6 +229,7 @@ module.exports = grammar({
         $.dot,
         $.call,
         $.access_call,
+        alias($._spaced_access_call, $.access_call),
         $.anonymous_function,
       ),
 
@@ -235,7 +239,10 @@ module.exports = grammar({
         optional($._terminator),
         optional(
           choice(
-            sep1(choice($.stab_clause), $._terminator),
+            seq(
+              sep1(choice($.stab_clause), $._terminator),
+              optional($._terminator),
+            ),
             seq(
               sep1(choice($._expression), $._terminator),
               optional($._terminator),
@@ -247,8 +254,10 @@ module.exports = grammar({
 
     identifier: ($) =>
       choice(
-        // See Ref 6. in the docs
-        /[_\p{Ll}\p{Lm}\p{Lo}\p{Nl}\u1885\u1886\u2118\u212E\u309B\u309C][\p{ID_Continue}]*[?!]?/u,
+        // See Ref 6. in the docs. The start class is ID_Start minus uppercase
+        // and titlecase letters, plus `_`. Spelling out \p{Lo} directly makes
+        // tree-sitter 0.24 drop most CJK and Hangul ranges from the lexer.
+        /(?:_|[^\P{ID_Start}\p{Lu}\p{Lt}])[\p{ID_Continue}]*[?!]?/u,
         "...",
       ),
 
@@ -258,7 +267,7 @@ module.exports = grammar({
 
     float: ($) => token(FLOAT),
 
-    char: ($) => /\?(.|\\.)/,
+    char: ($) => /\?([^\\]|\\.)/,
 
     boolean: ($) => choice("true", "false"),
 
@@ -741,10 +750,54 @@ module.exports = grammar({
         seq(
           field("target", $._expression),
           token.immediate("["),
+          field(
+            "key",
+            choice(
+              $._expression,
+              alias($._keywords_with_trailing_separator, $.keywords),
+            ),
+          ),
+          "]",
+        ),
+      ),
+
+    // Elixir accepts whitespace before `[` after a literal or a capture, but
+    // not after a plain identifier, where `foo [1]` is a call. Only the
+    // non-identifier targets listed here take the spaced form.
+    _spaced_access_call: ($) =>
+      prec(
+        PREC.ACCESS,
+        seq(
+          field("target", $._spaced_access_target),
+          $._before_spaced_access,
+          "[",
           field("key", $._expression),
           "]",
         ),
       ),
+
+    _spaced_access_target: ($) =>
+      choice(
+        $.list,
+        $.tuple,
+        $.bitstring,
+        $.map,
+        $.block,
+        $.string,
+        $.charlist,
+        $.sigil,
+        $.integer,
+        $.float,
+        $.char,
+        $.boolean,
+        $.nil,
+        $._atom,
+        $.access_call,
+        alias($._capture_integer, $.unary_operator),
+      ),
+
+    _capture_integer: ($) =>
+      unaryOp($, prec, PREC.CAPTURE_OPERAND, "&", $.integer),
 
     stab_clause: ($) =>
       // Right precedence, because we want to consume body if any
@@ -814,7 +867,7 @@ module.exports = grammar({
           alias($._stab_clause_arguments_with_parentheses, $.arguments),
         ),
         field("operator", alias($._when, "when")),
-        field("right", $._expression),
+        field("right", choice($._expression, $.keywords)),
       ),
 
     _stab_clause_arguments_without_parentheses_with_guard: ($) =>
@@ -849,7 +902,9 @@ module.exports = grammar({
         "fn",
         optional($._terminator),
         // See Ref 8. in the docs
-        optional(sep1($.stab_clause, $._terminator)),
+        optional(
+          seq(sep1($.stab_clause, $._terminator), optional($._terminator)),
+        ),
         "end",
       ),
 
@@ -898,7 +953,10 @@ function callKeywordBlock($, start) {
     optional($._terminator),
     optional(
       choice(
-        sep1(choice($.stab_clause), $._terminator),
+        seq(
+          sep1(choice($.stab_clause), $._terminator),
+          optional($._terminator),
+        ),
         seq(
           sep1(choice($._expression), $._terminator),
           optional($._terminator),
